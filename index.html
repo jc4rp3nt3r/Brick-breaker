@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Brick Breaker</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: #0a0a1a;
+    touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  canvas {
+    display: block;
+    margin: 0 auto;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+let W, H, scale;
+const GAME_W = 800;
+const GAME_H = 1000;
+
+function resize() {
+  const ratio = GAME_W / GAME_H;
+  if (window.innerWidth / window.innerHeight > ratio) {
+    H = window.innerHeight;
+    W = H * ratio;
+  } else {
+    W = window.innerWidth;
+    H = W / ratio;
+  }
+  canvas.width = W;
+  canvas.height = H;
+  scale = W / GAME_W;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const BRICK_ROWS = 8;
+const BRICK_COLS = 10;
+const BRICK_PAD = 6;
+const BRICK_TOP = 80;
+const BRICK_W = (GAME_W - BRICK_PAD * (BRICK_COLS + 1)) / BRICK_COLS;
+const BRICK_H = 28;
+
+const PADDLE_W = 120;
+const PADDLE_H = 18;
+const PADDLE_Y = GAME_H - 60;
+const PADDLE_R = 9;
+
+const BALL_R = 10;
+const BALL_SPEED_INIT = 8;
+const BALL_SPEED_MAX = 14;
+
+const COLORS = [
+  '#ff4757', '#ff6b81', '#ffa502', '#ffda79',
+  '#2ed573', '#7bed9f', '#1e90ff', '#70a1ff'
+];
+
+const POWERUP_TYPES = ['wide', 'multi', 'fire'];
+const POWERUP_COLORS = { wide: '#2ed573', multi: '#1e90ff', fire: '#ff4757' };
+const POWERUP_SIZE = 20;
+const POWERUP_SPEED = 3;
+const POWERUP_DROP_CHANCE = 0.12;
+
+let state, paddle, balls, bricks, score, lives, level, combo;
+let particles, powerups, activePowerups, shakeTimer;
+let touchX = null;
+let animFrame;
+
+function initGame() {
+  score = 0;
+  lives = 3;
+  level = 1;
+  loadLevel();
+}
+
+function loadLevel() {
+  bricks = [];
+  for (let r = 0; r < BRICK_ROWS; r++) {
+    for (let c = 0; c < BRICK_COLS; c++) {
+      let hits = 1;
+      if (level >= 2 && r < 2) hits = 2;
+      if (level >= 3 && r < 1) hits = 3;
+      if (level >= 4 && Math.random() < 0.15) hits = 3;
+      bricks.push({
+        x: BRICK_PAD + c * (BRICK_W + BRICK_PAD),
+        y: BRICK_TOP + r * (BRICK_H + BRICK_PAD),
+        w: BRICK_W,
+        h: BRICK_H,
+        color: COLORS[r],
+        hits,
+        maxHits: hits,
+        alive: true
+      });
+    }
+  }
+  paddle = { x: GAME_W / 2 - PADDLE_W / 2, w: PADDLE_W };
+  balls = [];
+  particles = [];
+  powerups = [];
+  activePowerups = {};
+  combo = 0;
+  shakeTimer = 0;
+  launchBall();
+  state = 'ready';
+}
+
+function launchBall() {
+  const angle = -Math.PI / 2 + (Math.random() - 0.5) * 0.6;
+  const speed = BALL_SPEED_INIT + (level - 1) * 0.5;
+  balls.push({
+    x: paddle.x + paddle.w / 2,
+    y: PADDLE_Y - BALL_R - 1,
+    vx: Math.cos(angle) * speed,
+    vy: Math.sin(angle) * speed,
+    fire: false
+  });
+}
+
+function spawnParticles(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 4;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      decay: 0.02 + Math.random() * 0.03,
+      color,
+      size: 2 + Math.random() * 4
+    });
+  }
+}
+
+function dropPowerup(x, y) {
+  if (Math.random() > POWERUP_DROP_CHANCE) return;
+  const type = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
+  powerups.push({ x, y, type, vy: POWERUP_SPEED });
+}
+
+function handleInput(gameX) {
+  paddle.x = gameX - paddle.w / 2;
+  paddle.x = Math.max(0, Math.min(GAME_W - paddle.w, paddle.x));
+}
+
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (state === 'ready') state = 'playing';
+  if (state === 'gameover' || state === 'win') { initGame(); return; }
+  const t = e.touches[0];
+  const rect = canvas.getBoundingClientRect();
+  touchX = ((t.clientX - rect.left) / scale);
+  handleInput(touchX);
+}, { passive: false });
+
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const t = e.touches[0];
+  const rect = canvas.getBoundingClientRect();
+  touchX = ((t.clientX - rect.left) / scale);
+  handleInput(touchX);
+}, { passive: false });
+
+canvas.addEventListener('mousedown', e => {
+  if (state === 'ready') state = 'playing';
+  if (state === 'gameover' || state === 'win') { initGame(); return; }
+  const rect = canvas.getBoundingClientRect();
+  handleInput((e.clientX - rect.left) / scale);
+});
+
+canvas.addEventListener('mousemove', e => {
+  if (state !== 'playing') return;
+  const rect = canvas.getBoundingClientRect();
+  handleInput((e.clientX - rect.left) / scale);
+});
+
+function ballBrickCollision(ball, brick) {
+  const bx = Math.max(brick.x, Math.min(ball.x, brick.x + brick.w));
+  const by = Math.max(brick.y, Math.min(ball.y, brick.y + brick.h));
+  const dx = ball.x - bx;
+  const dy = ball.y - by;
+  return dx * dx + dy * dy <= BALL_R * BALL_R;
+}
+
+function reflectBall(ball, brick) {
+  const overlapLeft = (ball.x + BALL_R) - brick.x;
+  const overlapRight = (brick.x + brick.w) - (ball.x - BALL_R);
+  const overlapTop = (ball.y + BALL_R) - brick.y;
+  const overlapBottom = (brick.y + brick.h) - (ball.y - BALL_R);
+  const minOverlapX = Math.min(overlapLeft, overlapRight);
+  const minOverlapY = Math.min(overlapTop, overlapBottom);
+  if (minOverlapX < minOverlapY) {
+    ball.vx = -ball.vx;
+  } else {
+    ball.vy = -ball.vy;
+  }
+}
+
+function update() {
+  if (state !== 'playing') return;
+
+  if (shakeTimer > 0) shakeTimer--;
+
+  for (let i = powerups.length - 1; i >= 0; i--) {
+    const p = powerups[i];
+    p.y += p.vy;
+    if (p.y > GAME_H) { powerups.splice(i, 1); continue; }
+    if (p.x + POWERUP_SIZE > paddle.x && p.x - POWERUP_SIZE < paddle.x + paddle.w &&
+        p.y + POWERUP_SIZE > PADDLE_Y && p.y - POWERUP_SIZE < PADDLE_Y + PADDLE_H) {
+      powerups.splice(i, 1);
+      activatePowerup(p.type);
+    }
+  }
+
+  for (let bi = balls.length - 1; bi >= 0; bi--) {
+    const ball = balls[bi];
+    ball.x += ball.vx;
+    ball.y += ball.vy;
+
+    if (ball.x - BALL_R <= 0) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); }
+    if (ball.x + BALL_R >= GAME_W) { ball.x = GAME_W - BALL_R; ball.vx = -Math.abs(ball.vx); }
+    if (ball.y - BALL_R <= 0) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); }
+
+    if (ball.y + BALL_R >= PADDLE_Y &&
+        ball.y + BALL_R <= PADDLE_Y + PADDLE_H + 10 &&
+        ball.x >= paddle.x - BALL_R &&
+        ball.x <= paddle.x + paddle.w + BALL_R &&
+        ball.vy > 0) {
+      const hitPos = (ball.x - paddle.x) / paddle.w;
+      const angle = -Math.PI * 0.15 - Math.PI * 0.7 * (1 - hitPos);
+      const speed = Math.min(Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy), BALL_SPEED_MAX);
+      ball.vx = Math.cos(angle) * speed;
+      ball.vy = Math.sin(angle) * speed;
+      ball.y = PADDLE_Y - BALL_R;
+      combo = 0;
+    }
+
+    if (ball.y - BALL_R > GAME_H) {
+      balls.splice(bi, 1);
+      continue;
+    }
+
+    for (const brick of bricks) {
+      if (!brick.alive) continue;
+      if (ballBrickCollision(ball, brick)) {
+        if (!ball.fire) reflectBall(ball, brick);
+        brick.hits--;
+        if (brick.hits <= 0) {
+          brick.alive = false;
+          combo++;
+          const pts = 10 * combo;
+          score += pts;
+          spawnParticles(brick.x + brick.w / 2, brick.y + brick.h / 2, brick.color, 12);
+          dropPowerup(brick.x + brick.w / 2, brick.y + brick.h / 2);
+          shakeTimer = 4;
+        } else {
+          spawnParticles(brick.x + brick.w / 2, brick.y + brick.h / 2, brick.color, 4);
+        }
+        if (!ball.fire) break;
+      }
+    }
+  }
+
+  if (balls.length === 0) {
+    lives--;
+    activePowerups = {};
+    paddle.w = PADDLE_W;
+    if (lives <= 0) {
+      state = 'gameover';
+    } else {
+      launchBall();
+      state = 'ready';
+    }
+  }
+
+  if (bricks.every(b => !b.alive)) {
+    level++;
+    if (level > 5) {
+      state = 'win';
+    } else {
+      loadLevel();
+      state = 'ready';
+    }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.1;
+    p.life -= p.decay;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function activatePowerup(type) {
+  spawnParticles(paddle.x + paddle.w / 2, PADDLE_Y, POWERUP_COLORS[type], 20);
+  if (type === 'wide') {
+    paddle.w = Math.min(PADDLE_W * 1.8, GAME_W * 0.4);
+    paddle.x = Math.min(paddle.x, GAME_W - paddle.w);
+    activePowerups.wide = 600;
+  } else if (type === 'multi') {
+    const newBalls = [];
+    for (const b of balls) {
+      for (let i = 0; i < 2; i++) {
+        const angle = Math.random() * Math.PI * -1;
+        const speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+        newBalls.push({
+          x: b.x, y: b.y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          fire: b.fire
+        });
+      }
+    }
+    balls.push(...newBalls);
+  } else if (type === 'fire') {
+    for (const b of balls) b.fire = true;
+    activePowerups.fire = 480;
+  }
+}
+
+function tickPowerups() {
+  if (state !== 'playing') return;
+  for (const key in activePowerups) {
+    activePowerups[key]--;
+    if (activePowerups[key] <= 0) {
+      delete activePowerups[key];
+      if (key === 'wide') {
+        paddle.w = PADDLE_W;
+        paddle.x = Math.min(paddle.x, GAME_W - paddle.w);
+      }
+      if (key === 'fire') {
+        for (const b of balls) b.fire = false;
+      }
+    }
+  }
+}
+
+function drawRoundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function draw() {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  let shakeX = 0, shakeY = 0;
+  if (shakeTimer > 0) {
+    shakeX = (Math.random() - 0.5) * 4;
+    shakeY = (Math.random() - 0.5) * 4;
+  }
+
+  ctx.setTransform(scale, 0, 0, scale, shakeX * scale, shakeY * scale);
+
+  const grad = ctx.createLinearGradient(0, 0, 0, GAME_H);
+  grad.addColorStop(0, '#0a0a2e');
+  grad.addColorStop(1, '#1a0a2e');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, GAME_W, GAME_H);
+
+  for (const brick of bricks) {
+    if (!brick.alive) continue;
+    const alpha = brick.hits / brick.maxHits;
+    ctx.globalAlpha = 0.5 + 0.5 * alpha;
+    ctx.fillStyle = brick.color;
+    drawRoundRect(brick.x, brick.y, brick.w, brick.h, 4);
+    ctx.fill();
+    ctx.globalAlpha = 0.3;
+    ctx.fillStyle = '#fff';
+    drawRoundRect(brick.x, brick.y, brick.w, brick.h * 0.4, 4);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    if (brick.maxHits > 1) {
+      ctx.fillStyle = '#fff';
+      ctx.font = `bold ${14}px -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(brick.hits, brick.x + brick.w / 2, brick.y + brick.h / 2);
+    }
+  }
+
+  const paddleGrad = ctx.createLinearGradient(paddle.x, PADDLE_Y, paddle.x, PADDLE_Y + PADDLE_H);
+  if (activePowerups.wide) {
+    paddleGrad.addColorStop(0, '#5af78e');
+    paddleGrad.addColorStop(1, '#2ed573');
+  } else {
+    paddleGrad.addColorStop(0, '#dfe6e9');
+    paddleGrad.addColorStop(1, '#b2bec3');
+  }
+  ctx.fillStyle = paddleGrad;
+  drawRoundRect(paddle.x, PADDLE_Y, paddle.w, PADDLE_H, PADDLE_R);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+  ctx.lineWidth = 1;
+  drawRoundRect(paddle.x, PADDLE_Y, paddle.w, PADDLE_H, PADDLE_R);
+  ctx.stroke();
+
+  for (const ball of balls) {
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2);
+    if (ball.fire) {
+      ctx.fillStyle = '#ff4757';
+      ctx.shadowColor = '#ff4757';
+      ctx.shadowBlur = 15;
+    } else {
+      ctx.fillStyle = '#fff';
+      ctx.shadowColor = '#fff';
+      ctx.shadowBlur = 10;
+    }
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    if (ball.fire) {
+      for (let i = 0; i < 3; i++) {
+        spawnParticles(
+          ball.x + (Math.random() - 0.5) * 6,
+          ball.y + (Math.random() - 0.5) * 6,
+          Math.random() > 0.5 ? '#ff4757' : '#ffa502', 1
+        );
+      }
+    }
+  }
+
+  for (const p of powerups) {
+    ctx.save();
+    ctx.fillStyle = POWERUP_COLORS[p.type];
+    ctx.shadowColor = POWERUP_COLORS[p.type];
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, POWERUP_SIZE / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold 12px -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = p.type === 'wide' ? 'W' : p.type === 'multi' ? 'M' : 'F';
+    ctx.fillText(label, p.x, p.y);
+    ctx.restore();
+  }
+
+  for (const p of particles) {
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold 22px -apple-system, sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.fillText(`Score: ${score}`, 16, 40);
+  ctx.textAlign = 'center';
+  ctx.fillText(`Level ${level}`, GAME_W / 2, 40);
+  ctx.textAlign = 'right';
+  let livesStr = '';
+  for (let i = 0; i < lives; i++) livesStr += '❤ ';
+  ctx.fillStyle = '#ff4757';
+  ctx.fillText(livesStr, GAME_W - 16, 40);
+
+  if (activePowerups.wide || activePowerups.fire) {
+    ctx.font = '14px -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    let y = 60;
+    if (activePowerups.wide) {
+      ctx.fillStyle = '#2ed573';
+      const secs = Math.ceil(activePowerups.wide / 60);
+      ctx.fillText(`Wide Paddle: ${secs}s`, GAME_W / 2, y);
+      y += 18;
+    }
+    if (activePowerups.fire) {
+      ctx.fillStyle = '#ff4757';
+      const secs = Math.ceil(activePowerups.fire / 60);
+      ctx.fillText(`Fire Ball: ${secs}s`, GAME_W / 2, y);
+    }
+  }
+
+  if (state === 'ready') {
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.fillRect(0, 0, GAME_W, GAME_H);
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold 36px -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('Tap to Launch', GAME_W / 2, GAME_H / 2);
+    ctx.font = '20px -apple-system, sans-serif';
+    ctx.fillStyle = '#aaa';
+    ctx.fillText('Slide to move paddle', GAME_W / 2, GAME_H / 2 + 40);
+  }
+
+  if (state === 'gameover') {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, 0, GAME_W, GAME_H);
+    ctx.fillStyle = '#ff4757';
+    ctx.font = `bold 48px -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('GAME OVER', GAME_W / 2, GAME_H / 2 - 30);
+    ctx.fillStyle = '#fff';
+    ctx.font = '28px -apple-system, sans-serif';
+    ctx.fillText(`Final Score: ${score}`, GAME_W / 2, GAME_H / 2 + 20);
+    ctx.font = '20px -apple-system, sans-serif';
+    ctx.fillStyle = '#aaa';
+    ctx.fillText('Tap to play again', GAME_W / 2, GAME_H / 2 + 60);
+  }
+
+  if (state === 'win') {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0, 0, GAME_W, GAME_H);
+    ctx.fillStyle = '#2ed573';
+    ctx.font = `bold 48px -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('YOU WIN!', GAME_W / 2, GAME_H / 2 - 30);
+    ctx.fillStyle = '#fff';
+    ctx.font = '28px -apple-system, sans-serif';
+    ctx.fillText(`Final Score: ${score}`, GAME_W / 2, GAME_H / 2 + 20);
+    ctx.font = '20px -apple-system, sans-serif';
+    ctx.fillStyle = '#aaa';
+    ctx.fillText('Tap to play again', GAME_W / 2, GAME_H / 2 + 60);
+  }
+
+  ctx.restore();
+}
+
+function loop() {
+  update();
+  tickPowerups();
+  draw();
+  animFrame = requestAnimationFrame(loop);
+}
+
+initGame();
+loop();
+</script>
+</body>
+</html>
